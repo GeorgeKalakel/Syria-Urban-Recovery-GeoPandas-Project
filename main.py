@@ -38,27 +38,88 @@ SERVICE_TAGS = {
     "emergency": ["ambulance_station"],
 }
 
-def download_governorates() -> gpd.GeoDataFrame:
-    """Download Syria ADM1 boundaries from geoBoundaries (open release)."""
-    url = f"https://www.geoboundaries.org/api/current/gbOpen/{COUNTRY}/{ADMIN_LEVEL}/"
-    response = requests.get(url, timeout=60)
-    response.raise_for_status()
-    metadata = response.json()
-    geojson_url = metadata.get("gjDownloadURL")
-    if not geojson_url:
-        raise RuntimeError("geoBoundaries API did not return gjDownloadURL.")
-    gdf = gpd.read_file(geojson_url)
-    if gdf.crs is None:
-        gdf = gdf.set_crs("EPSG:4326")
-    gdf = gdf.to_crs("EPSG:4326")
-    gdf.to_file(DATA / "syria_governorates.geojson", driver="GeoJSON")
-    return gdf
+
+def download_governorates():
+    """Load Syria governorate boundaries locally, with an online fallback."""
+
+    import requests
+    import io
+
+    print("Loading Syria governorate boundaries...")
+
+    # 1. Try local boundary files first
+    local_candidates = [
+        DATA / "syria_governorates.geojson",
+        DATA / "syria_governorates.gpkg",
+        DATA / "syria_governorates.shp",
+    ]
+
+    for local_file in local_candidates:
+        if local_file.exists():
+            print(f"Loading local boundaries: {local_file.name}")
+            gdf = gpd.read_file(local_file)
+
+            if gdf.crs is None:
+                raise ValueError(
+                    "The boundary file has no CRS information. "
+                    "Please use a file with a defined coordinate system."
+                )
+
+            return gdf.to_crs("EPSG:4326")
+
+    # 2. If no local file exists, try geoBoundaries
+    print("No local boundary file found. Trying geoBoundaries...")
+
+    api_url = "https://www.geoboundaries.org/api/current/gbOpen/SYR/ADM1/"
+
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        }
+
+        response = requests.get(
+            api_url,
+            headers=headers,
+            timeout=30
+        )
+        response.raise_for_status()
+
+        metadata = response.json()
+        geojson_url = metadata["gjDownloadURL"]
+
+        file_response = requests.get(
+            geojson_url,
+            headers=headers,
+            timeout=60
+        )
+        file_response.raise_for_status()
+
+        gdf = gpd.read_file(io.BytesIO(file_response.content))
+
+        if gdf.crs is None:
+            gdf = gdf.set_crs("EPSG:4326")
+
+        print("Governorate boundaries downloaded successfully.")
+        return gdf.to_crs("EPSG:4326")
+
+    except Exception as e:
+        raise RuntimeError(
+            "Could not download governorate boundaries.\n"
+            "Please download the Syria ADM1 boundaries manually from:\n"
+            "https://data.humdata.org/dataset/cod-ab-syr\n"
+            "Place the extracted file in the data folder as "
+            "'syria_governorates.geojson' or "
+            "'syria_governorates.shp'.\n"
+            f"Original error: {e}"
+        )
+
 
 def first_non_null(row, candidates):
     for col in candidates:
         if col in row.index and pd.notna(row[col]):
             return str(row[col])
     return "Unknown"
+
 
 def fetch_osm_services(governorates: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """
@@ -118,6 +179,7 @@ def fetch_osm_services(governorates: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     all_features.to_file(DATA / "syria_osm_services.gpkg", driver="GPKG")
     return all_features
 
+
 def classify_service(row):
     amenity = str(row.get("amenity", "")).lower()
     healthcare = str(row.get("healthcare", "")).lower()
@@ -131,6 +193,7 @@ def classify_service(row):
     if emergency == "ambulance_station":
         return "Emergency"
     return "Other"
+
 
 def aggregate_governorates(governorates, services):
     gov = governorates.copy()
@@ -157,7 +220,8 @@ def aggregate_governorates(governorates, services):
         )
         if False else None
     )
-    type_table = pd.crosstab(svc_m["governorate"], svc_m["service_type"]).reset_index()
+    type_table = pd.crosstab(
+        svc_m["governorate"], svc_m["service_type"]).reset_index()
     gov_m = gov_m.merge(counts, on="governorate", how="left")
     gov_m = gov_m.merge(type_table, on="governorate", how="left")
     gov_m["facilities_total"] = gov_m["facilities_total"].fillna(0).astype(int)
@@ -171,6 +235,7 @@ def aggregate_governorates(governorates, services):
         gov_m["facilities_total"] / gov_m["area_km2"].replace(0, pd.NA) * 1000
     )
     return gov_m.to_crs("EPSG:4326"), svc
+
 
 def add_optional_priority_score(governorates):
     """
@@ -196,7 +261,8 @@ def add_optional_priority_score(governorates):
     pop = pd.read_csv(pop_file)
     damage = pd.read_csv(damage_file)
     required_pop = {"governorate", "population"}
-    required_damage = {"governorate", "damaged_buildings", "assessed_buildings"}
+    required_damage = {"governorate",
+                       "damaged_buildings", "assessed_buildings"}
     if not required_pop.issubset(pop.columns):
         raise ValueError(f"Population CSV must contain {required_pop}")
     if not required_damage.issubset(damage.columns):
@@ -224,9 +290,11 @@ def add_optional_priority_score(governorates):
     ) * 100
     gdf["priority_interpretation"] = pd.cut(
         gdf["priority_score"], bins=[-1, 33, 66, 101],
-        labels=["Lower screening priority", "Medium screening priority", "Higher screening priority"]
+        labels=["Lower screening priority",
+                "Medium screening priority", "Higher screening priority"]
     )
     return gdf
+
 
 def make_maps(governorates, services):
     fig, ax = plt.subplots(figsize=(10, 11))
@@ -243,18 +311,21 @@ def make_maps(governorates, services):
     )
     ax.set_axis_off()
     fig.tight_layout()
-    fig.savefig(OUT / "governorate_service_density.png", dpi=220, bbox_inches="tight")
+    fig.savefig(OUT / "governorate_service_density.png",
+                dpi=220, bbox_inches="tight")
     plt.close(fig)
 
     # A point map for presentation; this is an inventory, not a damage map.
     fig, ax = plt.subplots(figsize=(10, 11))
     governorates.boundary.plot(ax=ax, color="#555555", linewidth=0.6)
     services.plot(ax=ax, markersize=2, alpha=0.55, color="#b23a48")
-    ax.set_title("Mapped hospitals, clinics, schools and emergency services in Syria")
+    ax.set_title(
+        "Mapped hospitals, clinics, schools and emergency services in Syria")
     ax.set_axis_off()
     fig.tight_layout()
     fig.savefig(OUT / "mapped_services.png", dpi=220, bbox_inches="tight")
     plt.close(fig)
+
 
 def main():
     print("1/5 Downloading governorate boundaries...")
@@ -266,11 +337,15 @@ def main():
     print("4/5 Checking optional verified population/damage inputs...")
     results = add_optional_priority_score(results)
     print("5/5 Exporting maps and GIS layers...")
-    results.to_file(OUT / "syria_recovery_indicators.gpkg", layer="governorates", driver="GPKG")
-    services.to_file(OUT / "syria_recovery_indicators.gpkg", layer="mapped_services", driver="GPKG")
-    results.drop(columns="geometry").to_csv(OUT / "governorate_indicators.csv", index=False)
+    results.to_file(OUT / "syria_recovery_indicators.gpkg",
+                    layer="governorates", driver="GPKG")
+    services.to_file(OUT / "syria_recovery_indicators.gpkg",
+                     layer="mapped_services", driver="GPKG")
+    results.drop(columns="geometry").to_csv(
+        OUT / "governorate_indicators.csv", index=False)
     make_maps(results, services)
     print(f"\nCompleted. Outputs saved to: {OUT}")
+
 
 if __name__ == "__main__":
     main()
