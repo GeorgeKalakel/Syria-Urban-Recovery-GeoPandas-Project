@@ -1,0 +1,6 @@
+geopandas>=0.14
+pandas>=2.0
+requests>=2.31
+osmnx>=1.9
+matplotlib>=3.7
+pyogrio>=0.7
